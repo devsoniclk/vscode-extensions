@@ -385,8 +385,7 @@ describe('apiCollectionToHurl', () => {
 
 		const parsed = parseHurlCollection(output);
 		const item = parsed.rootItems?.[0];
-		// A fenced body keeps the newline Hurl holds before the closing fence.
-		expect(item?.request.body).toBe('{{key}}: value\n');
+		expect(item?.request.body).toBe('{{key}}: value');
 		expect(item?.request.headers ?? []).toEqual([]);
 	});
 
@@ -681,14 +680,13 @@ describe('body and key encoding', () => {
 	it('round-trips a body that contains backticks and a colon', () => {
 		const body = 'X\\#Trace: `value`';
 		const parsed = parseHurlCollection(apiCollectionToHurl(collectionWith({ body })));
-		expect(parsed.rootItems?.[0]?.request.body).toBe(`${body}\n`);
+		expect(parsed.rootItems?.[0]?.request.body).toBe(body);
 	});
 
 	it('round-trips a body that is itself wrapped in backticks', () => {
 		const body = '`hello`';
 		const parsed = parseHurlCollection(apiCollectionToHurl(collectionWith({ body })));
-		// Fenced, so it comes back with the newline Hurl keeps before the closing fence.
-		expect(parsed.rootItems?.[0]?.request.body).toBe(`${body}\n`);
+		expect(parsed.rootItems?.[0]?.request.body).toBe(body);
 	});
 
 	it('re-escapes a literal hash in an exported header key', () => {

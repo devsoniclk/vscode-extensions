@@ -51,6 +51,16 @@ function collectionWith(body: string): ApiCollection {
 }
 
 describe('body round-trip property', () => {
+	it('preserves exact payload whitespace and escape sequences', () => {
+		for (const body of ['X-One: 1', 'X-One: 1\n', '  padded  ', '\n', '\\n', 'line\r\nnext', 'file,example.txt;', '`hello`', 'GET https://example.com/y\nHTTP 200']) {
+			const output = apiCollectionToHurl(collectionWith(body));
+			expect(parseHurlCollection(output).rootItems?.[0]?.request.body).toBe(body);
+		}
+	});
+	it('preserves the real trailing newline of a multiline Hurl body', () => {
+		const input = ['POST https://example.com/x', '```', 'X-One: 1', '```'].join('\n');
+		expect(parseHurlCollection(input).rootItems?.[0]?.request.body).toBe('X-One: 1\n');
+	});
 	it('returns every generated body unchanged', () => {
 		const random = makeRandom(20261216);
 		const failures: string[] = [];
@@ -62,22 +72,16 @@ describe('body round-trip property', () => {
 			}
 			const body = lines.join('\n');
 			const expected = body;
-			if (!body.trim()) {
+			if (!body.length) {
 				continue;
 			}
 			let actual: string | undefined;
 			try {
 				actual = parseHurlCollection(apiCollectionToHurl(collectionWith(body))).rootItems?.[0]?.request.body;
 			} catch (e) {
-				// The shape Hurl cannot carry: any body containing a fence line.
-				if (body.split('\n').some(line => line.trimStart().startsWith('```'))) {
-					continue;
-				}
 				actual = `threw: ${(e as Error).message}`;
 			}
-			// A fenced body always ends with the newline Hurl keeps before the closing fence,
-			// so the round trip is exact except for that one byte.
-			const acceptable = actual === expected || actual === `${expected}\n`;
+			const acceptable = actual === expected;
 			if (!acceptable) {
 				failures.push(`body=${JSON.stringify(body)} expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`);
 			}

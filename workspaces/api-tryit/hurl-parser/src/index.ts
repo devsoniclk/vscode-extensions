@@ -216,25 +216,14 @@ function apiRequestItemToHurl(item: ApiRequestItem, options: SerializeRequestOpt
 
 	const hasFormSection = Array.isArray(request.bodyFormUrlEncoded) && request.bodyFormUrlEncoded.length > 0;
 	const hasMultipartSection = Array.isArray(request.bodyFormData) && request.bodyFormData.length > 0;
-	const hasRawBody = typeof request.body === 'string' && request.body.trim().length > 0;
+	const hasRawBody = typeof request.body === 'string' && request.body.length > 0;
 
 	if (hasRawBody && !hasFormSection && !hasMultipartSection) {
 		lines.push('');
-		const rawBodyLines = splitToLinesPreserveEmpty(request.body || '');
-		if (rawBodyLines.some(line => line.trimStart().startsWith('```'))) {
-			// Hurl has one fence marker and no escape for it, so a body containing a fence
-			// line cannot be carried, wherever that line sits.
-			throw new Error('A request body containing a line that starts with a fence cannot be represented in Hurl');
-		}
-		if (bodyNeedsFence(request.body || '')) {
-			// A fenced multiline body: the parser reads these lines back verbatim, so a body
-			// whose first line looks like a header, or whose edge whitespace matters, survives.
-			lines.push('```');
-			lines.push(...rawBodyLines);
-			lines.push('```');
-		} else {
-			lines.push(...rawBodyLines);
-		}
+		const body = request.body || '';
+		// An escaped Hurl backtick string carries the exact payload without the
+		// implicit trailing newline of a multiline fence.
+		lines.push('`' + encodeBodyString(body) + '`');
 	}
 
 	if (hasFormSection) {
@@ -539,6 +528,7 @@ function parseRequestPart(lines: string[], requestIndex: number, initialQueryCou
 	let bodyStarted = false;
 	let fenceOpen = false;
 	let fencedBody = false;
+	let quotedBody: string | undefined;
 	let headerCount = 0;
 	let queryCount = initialQueryCount;
 	let formCount = 0;
@@ -626,8 +616,8 @@ function parseRequestPart(lines: string[], requestIndex: number, initialQueryCou
 		}
 
 		if (!bodyStarted && /^`(?:\\.|[^`\\])*`$/.test(trimmed)) {
-			// A Hurl oneline string body on the way in; it is exported in the fenced form.
-			bodyLines.push(trimmed.slice(1, -1).replace(/\\(.)/g, '$1'));
+			// Decode the string directly; raw-body trimming and file syntax do not apply.
+			quotedBody = decodeBodyString(trimmed.slice(1, -1));
 			continue;
 		}
 
@@ -691,7 +681,7 @@ function parseRequestPart(lines: string[], requestIndex: number, initialQueryCou
 	const binaryBodyLines: string[] = [];
 	const remainingBodyLines: string[] = [];
 	for (const line of bodyLines) {
-		const binaryMatch = line.trim().match(/^file,([^;]+);(?:\s*(.+))?$/i);
+		const binaryMatch = fencedBody ? null : line.trim().match(/^file,([^;]+);(?:\s*(.+))?$/i);
 		if (binaryMatch) {
 			binaryBodyLines.push(line);
 		} else {
@@ -708,7 +698,7 @@ function parseRequestPart(lines: string[], requestIndex: number, initialQueryCou
 
 	// Hurl keeps the newline before the closing fence in the payload, so a fenced body ends
 	// with one; the raw form is trimmed as before.
-	const body = fencedBody
+	const body = quotedBody !== undefined ? quotedBody : fencedBody
 		? `${remainingBodyLines.join('\n')}\n`
 		: trimEdgeEmptyLines(remainingBodyLines).join('\n').trim();
 	if (body) {
@@ -1079,20 +1069,26 @@ function buildRequestUrl(url: string, queryParameters: QueryParameter[]): string
 	return queryString ? `${url}?${queryString}` : url;
 }
 
-// A body needs the fenced form when the raw form would not come back unchanged: the
-// first line would parse as a header, or the body's own edge whitespace is meaningful.
-function bodyNeedsFence(body: string): boolean {
-	const firstLine = body.split('\n').find(line => line.trim() !== '') || '';
-	const asHeader = parseKeyValueLine(firstLine);
-	const readsAsHeader = asHeader !== null && isLikelyHeaderKey(asHeader.key);
-	const readsAsComment = body.split('\n').some(line => line.trim().startsWith('#'));
-	// A raw line wrapped in backticks would be read back as a Hurl oneline string body.
-	const readsAsOnelineString = /^`(?:\\.|[^`\\])*`$/.test(firstLine.trim());
-	return readsAsHeader || readsAsComment || readsAsOnelineString || body !== body.trim();
+function encodeBodyString(body: string): string {
+	const escapes: Record<string, string> = {
+		'\\': '\\\\', '\x60': '\\\x60', '\n': '\\n', '\r': '\\r', '\t': '\\t',
+		'\b': '\\b', '\f': '\\f'
+	};
+	return body.replace(/[\\\x60\n\r\t\b\f]/g, c => escapes[c]);
 }
 
-function splitToLinesPreserveEmpty(content: string): string[] {
-	return normalizeLineEndings(content).split('\n');
+function decodeBodyString(body: string): string {
+	const escapes: Record<string, string> = {
+		n: '\n', r: '\r', t: '\t', b: '\b', f: '\f',
+		'\\': '\\', '\x60': '\x60', '"': '"', '#': '#', '/': '/'
+	};
+	return body.replace(/\\(?:u\{([0-9a-fA-F]+)\}|(.))/g, (match, hex, char) => {
+		if (hex !== undefined) {
+			const code = Number.parseInt(hex, 16);
+			return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+		}
+		return escapes[char] ?? match;
+	});
 }
 
 function mergeAssertions(...sources: Array<string[] | undefined>): string[] {
